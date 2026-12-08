@@ -1,0 +1,2 @@
+DROP TABLE IF EXISTS trails;
+DROP FUNCTION IF EXISTS set_updated_at();

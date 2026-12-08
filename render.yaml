@@ -1,0 +1,52 @@
+# Render Blueprint: Dashboard -> New -> Blueprint -> pick this repo.
+# Creates the API (Docker) and a Postgres database, and wires them together.
+# Values marked `sync: false` are asked for once when you create the Blueprint.
+
+services:
+  - type: web
+    name: where-am-i-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: THREADS
+        value: "2"                 # the free plan has 0.1 CPU; more threads won't help
+      - key: APP_URL
+        sync: false                # the web app, e.g. https://whereami.netlify.app (share links: <APP_URL>/t/<id>)
+      - key: CORS_ORIGIN
+        sync: false                # the same web app URL, or * to allow any site
+
+      # Database (Render's internal URL; migrations run on every start)
+      - key: DB_URL
+        fromDatabase:
+          name: where-am-i-db
+          property: connectionString
+      - key: DB_CONNECTIONS
+        value: "3"
+
+      # Cloudinary (mark photos)
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+
+      # Limits
+      - key: TRAIL_MAX_MB
+        value: "2"
+      - key: TRAIL_MAX_POINTS
+        value: "60000"
+      - key: TRAIL_MAX_MARKS
+        value: "300"
+      - key: TRAIL_MAX_PHOTOS
+        value: "50"
+
+databases:
+  - name: where-am-i-db
+    plan: free
+    databaseName: trails
+    user: trails

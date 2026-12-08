@@ -1,0 +1,891 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Where Am I trails API",
+    "version": "1.0.0",
+    "description": "C++ (Drogon) API for sharing recorded walking routes with a link.\n\nEvery JSON response is wrapped: `{ \"success\": true, \"data\": … }` or `{ \"success\": false, \"error\": { \"message\", \"details\"? } }`. Request bodies reject unknown fields (400).\n\n**No accounts.** Creating a trail returns an `edit_token` once. Send it as the `X-Edit-Token` header to change, delete or add photos to that trail. Reading a trail is public (anyone with the link).\n\n**Photos** never go through this server: get a signature, upload the file straight to Cloudinary, then put the `photo_id` on a mark.\n\n**Rate limits** (429 with a Retry-After header): 60 new trails a minute in total; per trail, 20 changes a minute and 100 photo signatures an hour. Never per IP address."
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "This server (the one serving /docs)"
+    },
+    {
+      "url": "http://127.0.0.1:10000",
+      "description": "Local"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Health"
+    },
+    {
+      "name": "Trails"
+    },
+    {
+      "name": "Photos",
+      "description": "Upload: 1) POST …/photos/signature  2) POST the file to upload_url with the fields  3) PUT /trails/{id} with the photo_id on a mark"
+    }
+  ],
+  "paths": {
+    "/": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Health check",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Server is up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "message": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/healthz": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Uptime check, with the database",
+        "description": "For an uptime pinger. Reads one row from the trails table, so it also keeps a database that pauses idle projects active. 503 when the database does not answer.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Server and database are up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "example": "ok"
+                    },
+                    "database": {
+                      "type": "string",
+                      "example": "ok"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Server is up but the database does not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "example": "error"
+                    },
+                    "database": {
+                      "type": "string",
+                      "example": "unreachable"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/trails": {
+      "post": {
+        "tags": [
+          "Trails"
+        ],
+        "summary": "Share a trail",
+        "security": [],
+        "description": "Saves a recorded trail (no photos yet). The response is the only time `edit_token` is sent: keep it on the phone. The server works out the distance. Limited to 60 a minute in total (429).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateTrail"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CreatedTrail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "413": {
+            "$ref": "#/components/responses/413"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        }
+      }
+    },
+    "/api/v1/trails/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Trail id (from the share link /t/{id})",
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "Trails"
+        ],
+        "summary": "Open a shared trail",
+        "security": [],
+        "description": "Public: anyone with the link.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Trail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Trails"
+        ],
+        "summary": "Change a trail",
+        "security": [
+          {
+            "editToken": []
+          }
+        ],
+        "description": "Send only what changed. Renaming is `{\"name\": \"…\"}`. `marks` replaces every mark; photos no longer on any mark are deleted from Cloudinary. A new `photo_id` must have been uploaded first (400 otherwise). Limited to 20 changes a minute per trail (429).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateTrail"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Trail"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "413": {
+            "$ref": "#/components/responses/413"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Trails"
+        ],
+        "summary": "Stop sharing (delete)",
+        "security": [
+          {
+            "editToken": []
+          }
+        ],
+        "description": "Deletes the trail, its marks and its photos. Copies already saved on other phones stay there.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "data": {
+                      "type": "object",
+                      "nullable": true,
+                      "example": null
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        }
+      }
+    },
+    "/api/v1/trails/{id}/photos/signature": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "description": "Trail id (from the share link /t/{id})",
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "post": {
+        "tags": [
+          "Photos"
+        ],
+        "summary": "Sign a photo upload",
+        "security": [
+          {
+            "editToken": []
+          }
+        ],
+        "description": "A signed upload for one photo, stored in Cloudinary as `trails/{id}/{photo_id}` and resized to at most 1280 px. No body. Limited to 100 an hour per trail (429). Returns 400 if the server has no Cloudinary settings.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "success",
+                    "data"
+                  ],
+                  "properties": {
+                    "success": {
+                      "type": "boolean",
+                      "example": true
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PhotoSignature"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/400"
+          },
+          "401": {
+            "$ref": "#/components/responses/401"
+          },
+          "403": {
+            "$ref": "#/components/responses/403"
+          },
+          "404": {
+            "$ref": "#/components/responses/404"
+          },
+          "429": {
+            "$ref": "#/components/responses/429"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "editToken": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Edit-Token",
+        "description": "The edit_token from POST /api/v1/trails"
+      }
+    },
+    "responses": {
+      "400": {
+        "description": "Validation failed (see error.details), or a photo_id has no upload",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "401": {
+        "description": "X-Edit-Token header missing",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "403": {
+        "description": "X-Edit-Token is not this trail's token",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "404": {
+        "description": "No such trail (or the id isn't a UUID)",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "413": {
+        "description": "Body over the size limit (2 MB by default, TRAIL_MAX_MB)"
+      },
+      "429": {
+        "description": "Rate limited. Wait the number of seconds in the Retry-After header and try again.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer"
+            },
+            "description": "Seconds until another request is allowed"
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "properties": {
+          "success": {
+            "type": "boolean",
+            "example": false
+          },
+          "error": {
+            "type": "object",
+            "required": [
+              "message"
+            ],
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "details": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "Point": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 4,
+        "description": "[lat, lng, time_ms, accuracy_m]. Time and accuracy can be left off.",
+        "items": {
+          "type": "number"
+        },
+        "example": [
+          6.58,
+          3.38,
+          1765000000000,
+          5
+        ]
+      },
+      "MarkInput": {
+        "type": "object",
+        "required": [
+          "lat",
+          "lng",
+          "type"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "lat": {
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "lng": {
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "t": {
+            "type": "integer",
+            "description": "When it was marked, ms since 1970"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "start",
+              "left",
+              "right",
+              "straight",
+              "landmark",
+              "dest"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 60,
+            "example": "Turn right"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 400,
+            "example": "Blue gate after the mosque"
+          },
+          "auto": {
+            "type": "boolean",
+            "description": "Found by the app, not marked by hand",
+            "default": false
+          },
+          "photo_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Update only. A photo this trail already has, or one just uploaded with a signature from POST /trails/{id}/photos/signature."
+          }
+        }
+      },
+      "TrailMark": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "trail_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "seq": {
+            "type": "integer",
+            "description": "Order along the trail, from 0"
+          },
+          "lat": {
+            "type": "number"
+          },
+          "lng": {
+            "type": "number"
+          },
+          "marked_at": {
+            "type": "string",
+            "description": "UTC, e.g. 2025-12-06 05:46:40",
+            "example": "2025-12-06 05:46:40",
+            "nullable": true
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "start",
+              "left",
+              "right",
+              "straight",
+              "landmark",
+              "dest"
+            ]
+          },
+          "label": {
+            "type": "string",
+            "nullable": true
+          },
+          "note": {
+            "type": "string",
+            "nullable": true
+          },
+          "auto": {
+            "type": "boolean"
+          },
+          "photo_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "photo_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "Only when the mark has a photo"
+          }
+        }
+      },
+      "Trail": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "example": "Tunde's house from Ojota bus stop"
+          },
+          "recorded_at": {
+            "type": "string",
+            "description": "UTC, e.g. 2025-12-06 05:46:40",
+            "example": "2025-12-06 05:46:40"
+          },
+          "duration_s": {
+            "type": "integer"
+          },
+          "distance_m": {
+            "type": "number",
+            "description": "Worked out by the server from the points"
+          },
+          "point_count": {
+            "type": "integer"
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 4,
+              "description": "[lat, lng, time_ms, accuracy_m]. Time and accuracy can be left off.",
+              "items": {
+                "type": "number"
+              },
+              "example": [
+                6.58,
+                3.38,
+                1765000000000,
+                5
+              ]
+            }
+          },
+          "marks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrailMark"
+            }
+          },
+          "share_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "<APP_URL>/t/{id}. Only when APP_URL is set.",
+            "example": "https://whereami.netlify.app/t/3f2b8c1e-9a4d-4e7f-b2c1-0d9e8f7a6b5c"
+          },
+          "created_at": {
+            "type": "string",
+            "description": "UTC, e.g. 2025-12-06 05:46:40",
+            "example": "2025-12-06 05:46:40"
+          },
+          "updated_at": {
+            "type": "string",
+            "description": "UTC, e.g. 2025-12-06 05:46:40",
+            "example": "2025-12-06 05:46:40"
+          }
+        }
+      },
+      "CreateTrail": {
+        "type": "object",
+        "required": [
+          "name",
+          "points"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "recorded_at": {
+            "type": "integer",
+            "description": "ms since 1970. Default: now",
+            "example": 1765000000000
+          },
+          "duration_s": {
+            "type": "integer",
+            "minimum": 0,
+            "example": 900
+          },
+          "points": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 60000,
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 4,
+              "description": "[lat, lng, time_ms, accuracy_m]. Time and accuracy can be left off.",
+              "items": {
+                "type": "number"
+              },
+              "example": [
+                6.58,
+                3.38,
+                1765000000000,
+                5
+              ]
+            }
+          },
+          "marks": {
+            "type": "array",
+            "maxItems": 300,
+            "description": "No photo_id here: add photos after creating.",
+            "items": {
+              "$ref": "#/components/schemas/MarkInput"
+            }
+          }
+        },
+        "example": {
+          "name": "Tunde's house from Ojota bus stop",
+          "recorded_at": 1765000000000,
+          "duration_s": 900,
+          "points": [
+            [
+              6.58,
+              3.38,
+              1765000000000,
+              5
+            ],
+            [
+              6.5814,
+              3.38,
+              1765000060000,
+              5
+            ],
+            [
+              6.5814,
+              3.3812,
+              1765000120000,
+              4
+            ]
+          ],
+          "marks": [
+            {
+              "lat": 6.5814,
+              "lng": 3.38,
+              "t": 1765000060000,
+              "type": "right",
+              "note": "Blue gate after the mosque"
+            }
+          ]
+        }
+      },
+      "UpdateTrail": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "description": "Only the fields that changed. `marks` replaces all the marks.",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "recorded_at": {
+            "type": "integer",
+            "description": "ms since 1970. Default: now",
+            "example": 1765000000000
+          },
+          "duration_s": {
+            "type": "integer",
+            "minimum": 0,
+            "example": 900
+          },
+          "points": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 60000,
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 4,
+              "description": "[lat, lng, time_ms, accuracy_m]. Time and accuracy can be left off.",
+              "items": {
+                "type": "number"
+              },
+              "example": [
+                6.58,
+                3.38,
+                1765000000000,
+                5
+              ]
+            }
+          },
+          "marks": {
+            "type": "array",
+            "maxItems": 300,
+            "items": {
+              "$ref": "#/components/schemas/MarkInput"
+            }
+          }
+        },
+        "example": {
+          "name": "Tunde's house (new gate)"
+        }
+      },
+      "PhotoSignature": {
+        "type": "object",
+        "properties": {
+          "photo_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Put this on the mark (PUT /trails/{id}) once the upload has finished"
+          },
+          "upload_url": {
+            "type": "string",
+            "format": "uri",
+            "example": "https://api.cloudinary.com/v1_1/<cloud>/image/upload"
+          },
+          "fields": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Send all of these as form fields together with `file` (multipart/form-data) to upload_url. Valid for about 1 hour.",
+            "example": {
+              "api_key": "…",
+              "timestamp": "1765000000",
+              "public_id": "trails/<trail id>/<photo_id>",
+              "signature": "…",
+              "allowed_formats": "jpg,jpeg,png,webp",
+              "transformation": "c_limit,w_1280,h_1280"
+            }
+          }
+        }
+      },
+      "CreatedTrail": {
+        "type": "object",
+        "properties": {
+          "trail": {
+            "$ref": "#/components/schemas/Trail"
+          },
+          "edit_token": {
+            "type": "string",
+            "description": "Shown once. Send as X-Edit-Token to change or delete this trail.",
+            "example": "ztC6LbFDJ2vkSHA7YXhtxd4nQytR_j4F3WTq9VJsztQ"
+          }
+        }
+      }
+    }
+  }
+}
